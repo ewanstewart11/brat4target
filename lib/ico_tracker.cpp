@@ -7,7 +7,7 @@ ICO_tracker::ICO_tracker (const int _numNeurons, const float _learningRate)
 {
     for (int i = 0; i < numNeurons; i++)
     {
-        w.push_back (1);
+        w.push_back (0);
         x.push_back (0);
         accInputs.push_back (0);
     }
