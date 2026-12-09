@@ -4,13 +4,28 @@
 #include "lib/const.h"
 #include "robot.h"
 #include "task.h"
+#include <box2d/b2_contact.h>
 #include <box2d/b2_math.h>
 #include <box2d/b2_world.h>
 #include <dirent.h>
 #include <format>
 #include <memory>
 #include <optional>
+#include <string>
 #include <sys/stat.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <typeinfo>
+#include <unordered_set>
+
+#if defined(__GNUC__) || defined(__clang__)
+#include <cxxabi.h>
+#endif
 
 /**
  * @brief Decides which task is next after it has terminated.
@@ -133,6 +148,45 @@ class BaseConfigurator
             start = _start;
         }
 
+        class Listener : public b2ContactListener
+        {
+
+          public:
+            Listener () = default;
+            void BeginContact (b2Contact *contact)
+            {
+                b2Fixture *fixtureA = contact->GetFixtureA ();
+                b2Fixture *fixtureB = contact->GetFixtureB ();
+                b2BodyUserData bodyData = fixtureA->GetBody ()->GetUserData ();
+                if (bodyData.pointer == ROBOT_FLAG)
+                {
+                    if (fixtureA->IsSensor ())
+                    {
+                        return;
+                    }
+                    if (fixtureB->IsSensor ())
+                    {
+                        return;
+                    }
+                    nCollisions++;
+                }
+                bodyData = fixtureB->GetBody ()->GetUserData ();
+                if (bodyData.pointer == ROBOT_FLAG)
+                {
+                    if (fixtureB->IsSensor ())
+                    {
+                        return;
+                    }
+                    if (fixtureA->IsSensor ())
+                    {
+                        return;
+                    }
+                    nCollisions++;
+                }
+            }
+            int nCollisions = 0;
+        };
+
         /**
          * @brief Setting the target locaton (radius and angle).
          * This will then be turned into callbacks onTargetDetected 
@@ -171,6 +225,7 @@ class BaseConfigurator
         std::shared_ptr<b2World> world;
         b2Transform start = b2Transform_zero;
         std::optional<b2Vec2> targetPos;
+        BaseConfigurator::TaskSimulator::Listener listener;
     };
 
     /**
@@ -245,6 +300,13 @@ class ReactiveConfigurator : public BaseConfigurator
             bratlogger.log (
                 "ReactiveConfigurator: Message==INVALID (BUG?): stopping.");
             return std::make_unique<EndTask> (tm.taskWhichSentMessage);
+        case AbstractTask::TerminationMessage::HardCollision:
+            bratlogger.log ("ReactiveConfigurator: Crash: stopping.");
+            return std::make_unique<EndTask> (tm.taskWhichSentMessage);
+        case AbstractTask::TerminationMessage::MaxDurationExceeded:
+            bratlogger.log (
+                "ReactiveConfigurator: Endless behaviour: stopping.");
+            return std::make_unique<EndTask> (tm.taskWhichSentMessage);
         }
         bratlogger.log (
             "ReactiveConfigurator: Message==??? (BUG?): stopping.");
@@ -284,10 +346,12 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
   public:
     /**
    * @brief Cognitive map
-   * A state contains a terminated task and has follow up
-   * states which in turn again contain terminated tasks.
-   * The follow up state can be a single node or a left / right
-   * branch.
+   * A binary tree of tasks which have terminated.
+   * A state contains a termination reason of the task, the task
+   * and has potentially follow up states which in turn 
+   * again contain terminated tasks.
+   * The follow up state can be a single node when driving
+   * to the target or left / right avoidance states.
    */
     struct State
     {
@@ -319,19 +383,21 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
     };
 
     /**
-     * @brief Simulates the next steps ahead by choosing various tasks.
-     * This is done recursively by calling itself over and over again.
+     * @brief Simulates the next steps ahead by calling itself.
+     * It's called with a state which contains a termination resason
+     * of a task. Then depening on the termination reason a new task
+     * or more tasks are generated and simulated.
      * @param state The current state.
      * @param simulator The underlying simulator with the world and robot.
-     * @param depth How many times it has called itself.
+     * @param depth A string representing the depth with letters of the tasks.
      */
     void simulate (std::shared_ptr<State> state,
-                   BaseConfigurator::TaskSimulator simulator, int depth = 1,
-                   bool debug = false)
+                   BaseConfigurator::TaskSimulator simulator,
+                   std::string depth = "", std::string debugPath = "")
     {
-        bratlogger.log ("AvoidancePlanningConfigurator: sim. Depth = %d",
-                        depth);
-        if (depth > maxDepth)
+        bratlogger.log ("AvoidancePlanningConfigurator: sim. Depth = %s",
+                        depth.c_str ());
+        if ((int)(depth.length ()) > maxDepth)
         {
             bratlogger.log (
                 "AvoidancePlanningConfigurator: max depth reached.");
@@ -346,23 +412,21 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
             state->single = std::make_shared<State> ();
             auto task = std::make_shared<TargetTask> (
                 state->terminationMessage.taskWhichSentMessage);
-            BaseConfigurator::TaskSimulator simulatorTarget = simulator;
+            depth = depth + "t";
             std::string debugout;
-            if (debug)
+            if (!debugPath.empty ())
             {
-                debugout
-                    = std::format ("/tmp/configurator_{}_target.tsv", depth);
+                debugout = std::format ("{}_{}.tsv", debugPath, depth);
             }
-            state->single->terminationMessage
-                = simulatorTarget.run (task, debugout);
-            simulate (state->single, simulatorTarget, depth + 1, debug);
+            state->single->terminationMessage = simulator.run (task, debugout);
+            simulate (state->single, simulator, depth, debugPath);
             return;
         }
         case AbstractTask::TerminationMessage::ObstacleDetected:
         {
             bratlogger.log (
-                "AvoidancePlanningConfigurator: obstacle detected. depth=%d",
-                depth);
+                "AvoidancePlanningConfigurator: obstacle detected. depth=%s",
+                depth.c_str ());
             state->avoidLeft = std::make_shared<State> ();
             state->avoidRight = std::make_shared<State> ();
             auto taskLeft = std::make_shared<AvoidTask> (
@@ -373,44 +437,44 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
                 AvoidTask::RIGHT);
             BaseConfigurator::TaskSimulator simulatorLeft = simulator;
             BaseConfigurator::TaskSimulator simulatorRight = simulator;
+            std::string depthLeft = depth + "l";
+            std::string depthRight = depth + "r";
             std::string debugoutLeft;
-            if (debug)
+            if (!debugPath.empty ())
             {
-                debugoutLeft
-                    = std::format ("/tmp/configurator_{}_left.tsv", depth);
+                debugoutLeft = std::format ("{}_{}.tsv", debugPath, depthLeft);
             }
             std::string debugoutRight;
-            if (debug)
+            if (!debugPath.empty ())
             {
                 debugoutRight
-                    = std::format ("/tmp/configurator_{}_right.tsv", depth);
+                    = std::format ("{}_{}.tsv", debugPath, depthRight);
             }
             state->avoidLeft->terminationMessage
                 = simulatorLeft.run (taskLeft, debugoutLeft);
             state->avoidRight->terminationMessage
                 = simulatorRight.run (taskRight, debugoutRight);
-            simulate (state->avoidLeft, simulatorLeft, depth + 1, debug);
-            simulate (state->avoidRight, simulatorRight, depth + 1, debug);
+            simulate (state->avoidLeft, simulatorLeft, depthLeft, debugPath);
+            simulate (state->avoidRight, simulatorRight, depthRight,
+                      debugPath);
             return;
         }
         case AbstractTask::TerminationMessage::ObstacleAvoided:
         {
             bratlogger.log (
-                "AvoidancePlanningConfigurator: obstacle avoided. depth=%d",
-                depth);
+                "AvoidancePlanningConfigurator: obstacle avoided. depth=%s",
+                depth.c_str ());
             state->single = std::make_shared<State> ();
             auto task = std::make_shared<TargetTask> (
                 state->terminationMessage.taskWhichSentMessage);
-            BaseConfigurator::TaskSimulator simulatorTarget = simulator;
+            depth = depth + "t";
             std::string debugout;
-            if (debug)
+            if (!debugPath.empty ())
             {
-                debugout
-                    = std::format ("/tmp/configurator_{}_target.tsv", depth);
+                debugout = std::format ("{}_{}.tsv", debugPath, depth);
             }
-            state->single->terminationMessage
-                = simulatorTarget.run (task, debugout);
-            simulate (state->single, simulatorTarget, depth + 1, debug);
+            state->single->terminationMessage = simulator.run (task, debugout);
+            simulate (state->single, simulator, depth, debugPath);
             return;
         }
         case AbstractTask::TerminationMessage::TargetReached:
@@ -418,6 +482,13 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
             return;
         case AbstractTask::TerminationMessage::INVALID:
             // something went wrong
+            return;
+        case AbstractTask::TerminationMessage::HardCollision:
+            bratlogger.log (
+                "AvoidancePlanningConfigurator: Sim crashed into obstacle. ");
+            return;
+        case AbstractTask::TerminationMessage::MaxDurationExceeded:
+            bratlogger.log ("ReactiveConfigurator: Endless behaviour.");
             return;
         }
         bratlogger.log (
@@ -476,6 +547,14 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
             bratlogger.log (
                 "ReactiveConfigurator: Message==INVALID (BUG?): stopping.");
             return std::make_unique<EndTask> (tm.taskWhichSentMessage);
+        case AbstractTask::TerminationMessage::HardCollision:
+            bratlogger.log ("AvoidancePlanningConfigurator: Sim?? crashed "
+                            "into obstacle. ");
+            return std::make_unique<EndTask> (tm.taskWhichSentMessage);
+        case AbstractTask::TerminationMessage::MaxDurationExceeded:
+            bratlogger.log (
+                "ReactiveConfigurator: Endless behaviour: stopping.");
+            return std::make_unique<EndTask> (tm.taskWhichSentMessage);
         }
         bratlogger.log (
             "ReactiveConfigurator: Message==??? (BUG?): stopping.");
@@ -510,6 +589,137 @@ class AvoidancePlanningConfigurator : public BaseConfigurator
             return;
         }
         setCurrentTask (terminationMessage2task (tm));
+    }
+
+    // Demangles compiler-specific typeid().name() into a human-readable C++ class name
+    std::string demangle (const char *mangledName)
+    {
+#if defined(__GNUC__) || defined(__clang__)
+        int status = 0;
+        std::unique_ptr<char, void (*) (void *)> res (
+            abi::__cxa_demangle (mangledName, nullptr, nullptr, &status),
+            std::free);
+        return (status == 0 && res) ? res.get () : mangledName;
+#else
+        // MSVC's typeid().name() is already demangled (e.g., "class MoveForwardTask")
+        std::string name = mangledName;
+        if (name.starts_with ("class "))
+            name.erase (0, 6);
+        if (name.starts_with ("struct "))
+            name.erase (0, 7);
+        return name;
+#endif
+    }
+
+    std::string
+    toString (AbstractTask::TerminationMessage::TerminationReason reason)
+    {
+        using Reason = AbstractTask::TerminationMessage::TerminationReason;
+        switch (reason)
+        {
+        case Reason::INVALID:
+            return "INVALID";
+        case Reason::ObstacleDetected:
+            return "ObstacleDetected";
+        case Reason::ObstacleAvoided:
+            return "ObstacleAvoided";
+        case Reason::TargetReached:
+            return "TargetReached";
+        case Reason::TargetDetected:
+            return "TargetDetected";
+        case Reason::HardCollision:
+            return "HardCollision";
+        case Reason::MaxDurationExceeded:
+            return "MaxDurationExceeded";
+        default:
+            return "Unknown";
+        }
+    }
+
+    std::string
+    getNodeColor (AbstractTask::TerminationMessage::TerminationReason reason)
+    {
+        using Reason = AbstractTask::TerminationMessage::TerminationReason;
+        switch (reason)
+        {
+        case Reason::TargetReached:
+        case Reason::TargetDetected:
+        case Reason::ObstacleAvoided:
+            return "#d4edda"; // Soft green
+        case Reason::ObstacleDetected:
+            return "#fff3cd"; // Soft yellow
+        case Reason::HardCollision:
+        case Reason::MaxDurationExceeded:
+        case Reason::INVALID:
+            return "#f8d7da"; // Soft red
+        default:
+            return "#f8f9fa"; // Neutral gray
+        }
+    }
+
+    std::string formatLabel (const AbstractTask::TerminationMessage &msg)
+    {
+        std::string taskLabel
+            = msg.taskWhichSentMessage
+                  ? demangle (typeid (*msg.taskWhichSentMessage).name ())
+                  : "No Task";
+
+        return std::format ("{}\\n[{}]", taskLabel,
+                            toString (msg.terminationReason));
+    }
+
+    void writeStateDot (const std::shared_ptr<State> &node, std::ofstream &out,
+                        std::unordered_set<uintptr_t> &visited)
+    {
+        if (!node)
+            return;
+
+        uintptr_t addr = reinterpret_cast<uintptr_t> (node.get ());
+        if (visited.contains (addr))
+            return;
+        visited.insert (addr);
+
+        out << std::format (
+            "  \"{}\" [label=\"{}\", fillcolor=\"{}\"];\n", addr,
+            formatLabel (node->terminationMessage),
+            getNodeColor (node->terminationMessage.terminationReason));
+
+        auto writeEdge = [&] (const std::shared_ptr<State> &child,
+                              std::string_view edgeLabel,
+                              std::string_view color) {
+            if (!child)
+                return;
+            uintptr_t childAddr = reinterpret_cast<uintptr_t> (child.get ());
+            out << std::format ("  \"{}\" -> \"{}\" [label=\"{}\", "
+                                "color=\"{}\", fontcolor=\"{}\"];\n",
+                                addr, childAddr, edgeLabel, color, color);
+            writeStateDot (child, out, visited);
+        };
+
+        writeEdge (node->avoidLeft, "avoidLeft", "blue");
+        writeEdge (node->avoidRight, "avoidRight", "red");
+        writeEdge (node->single, "single", "darkgreen");
+    }
+
+    public:
+
+    void exportStateTreeToDot (const std::shared_ptr<State> &root,
+                               const std::string &filename)
+    {
+        std::ofstream out (filename);
+        if (!out.is_open ())
+            return;
+
+        out << "digraph StateTree {\n"
+            << "  rankdir=TB;\n"
+            << "  node [shape=box, style=\"rounded,filled\", "
+               "fontname=\"Arial\", fontsize=11];\n"
+            << "  edge [fontname=\"Arial\", fontsize=10];\n\n";
+
+        std::unordered_set<uintptr_t> visited;
+        writeStateDot (root, out, visited);
+
+        out << "}\n";
     }
 
   private:

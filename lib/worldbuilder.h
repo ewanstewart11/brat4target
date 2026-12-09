@@ -6,8 +6,6 @@
 #include <box2d/b2_math.h>
 #include <box2d/b2_world.h>
 #include <box2d/box2d.h>
-#include <cstddef>
-#include <deque>
 #include <memory>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp> //useful down the line! (graphTools)
@@ -19,33 +17,6 @@
 // Anything here is about creating an effective representation of the world
 // for box2d so that the mental simulations can run with minimal effort.
 //
-
-template <size_t WindowSize> class SpeedAvgFilter
-{
-  private:
-    std::deque<float> window;
-
-  public:
-    float process (float val)
-    {
-        window.push_back (val);
-        if (window.size () > WindowSize)
-        {
-            window.pop_front ();
-        }
-        else
-        {
-            return 0;
-        }
-        float sum = 0;
-        for (auto &v : window)
-        {
-            sum += v;
-        }
-        sum /= (float)(window.size ());
-        return sum;
-    }
-};
 
 /**
  * @brief Wrapper around cv::Point2f for customisation purposes
@@ -444,7 +415,6 @@ class WorldBuilder
     void stop () { wait4Async (); }
 
   protected:
-    float simulationStep = BOX2DRANGE;
     int bodies = 0;
     std::vector<BodyFeatures> world_objects;
     friend class Configurator;
@@ -452,8 +422,6 @@ class WorldBuilder
     std::thread asyncThread;
     std::atomic<bool> isWorldBuilding;
     OnWorldReady onWorldReady;
-    SpeedAvgFilter<10> linearSpeedXfilter;
-    SpeedAvgFilter<10> linearSpeedYfilter;
 
   public:
     struct CompareCluster
@@ -570,8 +538,6 @@ class WorldBuilder
     b2Fixture *get_chassis (b2Body *);
 
     std::vector<BodyFeatures> &get_world_objects () { return world_objects; }
-
-    void setSimulationStep (float f) { simulationStep = f; }
 
     /**
      * Gets the LIDAR coordinates after clustering or other filtering.
