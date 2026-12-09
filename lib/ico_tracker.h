@@ -11,6 +11,10 @@ class ICO_tracker : public TargetTrackerInterface
     void onTargetDetected (float phi);
     void onGyroTurn (float dphi);
     void onLIDARworld (std::shared_ptr<b2World> world, Robot robot) {};
+    std::shared_ptr<TargetTrackerInterface> clone () const override
+    {
+        return std::make_shared<ICO_tracker> (*this);
+    }
 
   private:
     int numNeurons{};
