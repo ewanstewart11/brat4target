@@ -19,3 +19,6 @@ compile_commands.json
 printdata
 dualcamviewer
 qtviewer
+
+# Pointing Vscode to OpenCV
+.vscode/c_cpp_properties.json
