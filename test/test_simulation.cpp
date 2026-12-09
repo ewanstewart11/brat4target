@@ -82,8 +82,9 @@ void avoid_obstacle_drive_to_target (
 
 int main (int, char **)
 {
-    float learningRate = 0.1;
+    float learningRate = 0.3;
     auto task = drive_to_target (learningRate);
+    avoid_obstacle_drive_to_target (task, AvoidTask::RIGHT);
     avoid_obstacle_drive_to_target (task, AvoidTask::LEFT);
-    //avoid_obstacle_drive_to_target (task, AvoidTask::RIGHT);
+    
 }
