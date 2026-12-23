@@ -39,7 +39,7 @@ void ICO_tracker::accumulateDPhi ()
 {
     for (int i = 0; i < numNeurons; i++)
     {
-        targetAngle = targetAngle.value () + x[i] * w[i];
+        targetAngle = keepAngleSymmetric(targetAngle.value () + x[i] * w[i]);
         accInputs[i] += x[i];
     }
 }
