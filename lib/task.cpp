@@ -9,52 +9,8 @@
 #include <box2d/box2d.h>
 #include <cmath>
 
-float getFixtureArea (const b2Fixture *fixture)
-{
-    if (!fixture)
-        return 0.0f;
-
-    const b2Shape *shape = fixture->GetShape ();
-
-    switch (shape->GetType ())
-    {
-    case b2Shape::e_circle:
-    {
-        const b2CircleShape *circle
-            = static_cast<const b2CircleShape *> (shape);
-        return b2_pi * circle->m_radius * circle->m_radius;
-    }
-
-    case b2Shape::e_polygon:
-    {
-        const b2PolygonShape *poly
-            = static_cast<const b2PolygonShape *> (shape);
-        float area = 0.0f;
-        int32 count = poly->m_count;
-
-        // Shoelace formula
-        for (int32 i = 0; i < count; ++i)
-        {
-            b2Vec2 p1 = poly->m_vertices[i];
-            b2Vec2 p2 = poly->m_vertices[(i + 1) % count];
-            area += b2Cross (p1, p2); // p1.x * p2.y - p1.y * p2.x
-        }
-
-        return std::abs (area) * 0.5f;
-    }
-
-    case b2Shape::e_edge:
-    case b2Shape::e_chain:
-    default:
-        return 0.0f;
-    }
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////
-
-AbstractTask::Threats
-AbstractTask::CloseObjectDetector::detect (std::shared_ptr<b2World> world,
-                                           Robot _robot)
+AbstractTask::Threats AbstractTask::CloseObjectDetector::detect (
+    const std::shared_ptr<b2World> world, const Robot &_robot)
 {
     robot = _robot;
     robotPos = robot.getPosition ();
@@ -88,9 +44,8 @@ bool AbstractTask::CloseObjectDetector::ReportFixture (b2Fixture *fixture)
     float distance = delta.Length ();
     bratlogger.log (
         "AbstractTask::CloseObjectDetector::ReportFixture: Distance = "
-        "%f, bodyflag=%d, area=%f",
-        distance, (int)(body->GetUserData ().pointer),
-        getFixtureArea (fixture));
+        "%f, bodyflag=%d",
+        distance, (int)(body->GetUserData ().pointer));
 
     // beyond detection radius
     if (distance > maxDetectionRadius)
@@ -104,6 +59,7 @@ bool AbstractTask::CloseObjectDetector::ReportFixture (b2Fixture *fixture)
     // Calculate relative angle (-PI to +PI). 0 is dead ahead.
     const float relativeThreatAngle = b2Atan2 (localDelta.y, localDelta.x);
 
+    // Can we see it?
     if (fabs (relativeThreatAngle) > maxDetectionAngle)
     {
         bratlogger.log (
@@ -111,6 +67,9 @@ bool AbstractTask::CloseObjectDetector::ReportFixture (b2Fixture *fixture)
             relativeThreatAngle, maxDetectionAngle);
         return true;
     }
+
+    // Saving the rel coordinates for our adaptive avoider
+    threats.threatCoords.push_back(localDelta);
 
     if (relativeThreatAngle > 0)
         threats.nLeft++;
@@ -125,31 +84,36 @@ bool AbstractTask::CloseObjectDetector::ReportFixture (b2Fixture *fixture)
 
 //////////////////////////////////////////////////////////////////////////////////////////
 
-void AvoidTask::onLIDARworld (std::shared_ptr<b2World> world,
-                              Robot robot)
+void AvoidTask::onLIDARworld (const std::shared_ptr<b2World> world,
+                              const Robot &robot)
 {
-    targetTracker->onLIDARworld(world, robot);
-    
+    targetTracker->onLIDARworld (world, robot);
+
     // We create a Braitenberg escape behaviour
-    CloseObjectDetector braitenbergAvoider (nearbyObstacleDetectionRadius * 1.5,
-                                           nearbyMaxObstacleDetectionAngle);
+    CloseObjectDetector braitenbergAvoider (
+        obstacleDetectionRadius, maxObstacleDetectionAngle);
 
     threats = braitenbergAvoider.detect (world, robot);
 
-    if (threats.hasThreats())
+    float escapeAngularVel
+        = RELATIVE_AVOID_STEERING_GAIN * getMaxAngularVelocity ();
+
+    bool hasThreats = false;
+    if (RIGHT == avoidDirection)
     {
-        float escapeAngularVel = RELATIVE_AVOID_STEERING_GAIN
-                                 * getMaxAngularVelocity ();
+        escapeAngularVel = -escapeAngularVel;
+        hasThreats = threats.nLeft > 0;
+    }
+    else if (LEFT == avoidDirection)
+    {
+        hasThreats = threats.nRight > 0;
+    }
 
-        if (RIGHT == avoidDirection)
-        {
-            escapeAngularVel = -escapeAngularVel;
-        }
-
-        bratlogger.log (
-            "====> avoid, dir=%d, detrad=%f, ang vel = %f\n",
-            avoidDirection, nearbyObstacleDetectionRadius,
-            escapeAngularVel);
+    if (hasThreats)
+    {
+        bratlogger.log ("====> avoid, dir=%d, detrad=%f, ang vel = %f\n",
+                        avoidDirection, obstacleDetectionRadius,
+                        escapeAngularVel);
 
         setAngularVelocity (escapeAngularVel);
         nSamplesWithoutThreat = 0;
@@ -166,4 +130,120 @@ void AvoidTask::onLIDARworld (std::shared_ptr<b2World> world,
             terminatedEvent (tm);
         }
     }
+}
+
+const std::string AbstractTask::TerminationMessage::toString (
+    const AbstractTask::TerminationMessage::TerminationReason reason)
+{
+    using Reason = AbstractTask::TerminationMessage::TerminationReason;
+    switch (reason)
+    {
+    case Reason::INVALID:
+        return "INVALID";
+    case Reason::ObstacleDetected:
+        return "ObstacleDetected";
+    case Reason::ObstacleAvoided:
+        return "ObstacleAvoided";
+    case Reason::TargetReached:
+        return "TargetReached";
+    case Reason::TargetDetected:
+        return "TargetDetected";
+    case Reason::HardCollision:
+        return "HardCollision";
+    case Reason::MaxDurationExceeded:
+        return "MaxDurationExceeded";
+    default:
+        return "Unknown";
+    }
+}
+
+const std::string AbstractTask::TerminationMessage::toColor (
+    const AbstractTask::TerminationMessage::TerminationReason reason)
+{
+    using Reason = AbstractTask::TerminationMessage::TerminationReason;
+    switch (reason)
+    {
+    case Reason::TargetReached:
+    case Reason::TargetDetected:
+    case Reason::ObstacleAvoided:
+        return "#80ff80"; // green
+    case Reason::ObstacleDetected:
+        return "#ffff80"; // Soft yellow
+    case Reason::HardCollision:
+    case Reason::MaxDurationExceeded:
+    case Reason::INVALID:
+        return "#ff8080"; // red
+    default:
+        return "#f0f0f0"; // Neutral gray
+    }
+}
+
+void AbstractTask::emitTwoWheeledEvent ()
+{
+    if (!motorEvent)
+        return;
+    float r = 0;
+    float l = 0;
+    // max angular possible velocity at a given linear speed
+    const float maxAngularVel = getMaxAngularVelocity ();
+    if (fabs (linearSpeed) > 0)
+    {
+        // turning behaviour the robot from -1..+1
+        // -1 or +1 the robot rotates on its spot with max angular velocity
+        const float servoAngularVelocity = angularVelocity / maxAngularVel;
+        // speed in continous servo units from -1..+1
+        const float contServoSpeed
+            = linearSpeed * REAL_SPEED_TO_CONT_SERVO_SPEED;
+        l = contServoSpeed - contServoSpeed * servoAngularVelocity;
+        r = contServoSpeed + contServoSpeed * servoAngularVelocity;
+    }
+    bratlogger.log ("emitTwoWheeledEvent: l=%f, r=%f, linearSpeed=%f, "
+                    "angularVel=%f, maxAngVel=%f",
+                    l, r, linearSpeed, angularVelocity, maxAngularVel);
+    motorEvent (l, r);
+}
+
+void TargetTask::DistancePredictor::update (const float distance)
+{
+    const TimePoint timestamp = Clock::now ();
+
+    // first call to update() we just set the position
+    if (!position)
+    {
+        lastTime = timestamp;
+        position = distance;
+        return;
+    }
+
+    // 2nd call to update() we enable the velocity and set it to zero as our 1st guess
+    if (!velocity)
+        velocity = 0;
+
+    // time elapsed between update() calls
+    const float dt
+        = std::chrono::duration<float> (timestamp - lastTime).count ();
+    if (dt < 0)
+        return;
+
+    // Prediction step
+    const float predictedPosition = position.value () + velocity.value () * dt;
+
+    // Residual (prediction error)
+    const float residual = distance - predictedPosition;
+
+    // Correction step
+    position = predictedPosition + alpha * residual;
+    velocity = velocity.value () + (beta / dt) * residual;
+
+    lastTime = timestamp;
+}
+
+std::optional<float> TargetTask::DistancePredictor::predict () const
+{
+    // We don't return anything till we have both a position and velocity estimate.
+    if ((!position) || (!velocity))
+        return std::optional<float> ();
+    const float dt
+        = std::chrono::duration<float> (Clock::now () - lastTime).count ();
+    return position.value () + velocity.value () * dt;
 }

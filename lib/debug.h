@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <dirent.h>
 #include <opencv2/core/mat.hpp>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -35,12 +36,18 @@ class Logger
     ~Logger () { stop (); }
 
     /**
-	  * @brief 
+	  * @brief Printf style logging
 	  * 
 	  * @param format printf style e.g. "hello%s"
 	  * @param ... other parameters
 	  */
     void log (const char *format, ...);
+
+    /**
+     * @brief Logging of a std::string
+     * @param s String to be logged.
+    */
+    void log (const std::string s) { log ("%s", s.c_str ()); }
 
     // If we log a variable then we end the line of the logfile with "<<<VAR"
     const char *variableindicator = "<<<VAR";
@@ -63,6 +70,18 @@ class Logger
     void logVariable (const char *variable, float val)
     {
         log ("%s\t%f%s", variable, val, variableindicator);
+    }
+
+    void logVariable (const char *variable, std::optional<float> val)
+    {
+        if (val)
+        {
+            log ("%s\t%f%s", variable, val.value (), variableindicator);
+        }
+        else
+        {
+            log ("%s not set!", variable);
+        }
     }
 
     const std::string get_fileName () const { return fileName; };
