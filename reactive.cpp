@@ -9,6 +9,11 @@
 #include "lib/worldbuilder.h"
 #include "zetabot.h"
 #include <LSM6DSOXSample.h>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 
@@ -17,6 +22,21 @@ int main (int, char **)
     printf ("->>> Reactive.\n");
 
     bratlogger.start ("/tmp", "reactive");
+    const std::filesystem::path lidarLogPath
+        = std::filesystem::path (bratlogger.get_fileName ())
+              .replace_extension (".lidar.tsv");
+    std::ofstream lidarLog (lidarLogPath);
+    if (!lidarLog)
+    {
+        std::cerr << "Cannot open LiDAR run log " << lidarLogPath << std::endl;
+        bratlogger.stop ();
+        return 1;
+    }
+    lidarLog << "scan\ttime_s\tx\ty\tsignal_strength\n"
+             << std::setprecision (9);
+    const auto runStart = std::chrono::steady_clock::now ();
+    bratlogger.log ("LiDAR run start; scan data: %s", lidarLogPath.c_str ());
+    std::cout << "LiDAR scan log: " << lidarLogPath << std::endl;
 
     C1Lidar lidar;
     TargetLoc targetLoc;
@@ -28,7 +48,9 @@ int main (int, char **)
     lsmsettings.gyro_scale = LSMSettings::GYRO_1000_DPS;
 
     lsm6dS0x.registerCallback ([&] (const LSM6DSOXSample &s) {
-        configurator.onGyroTurn (-s.gz / lsm6dS0x.getODR ());
+        const float gyroTurn = -s.gz / lsm6dS0x.getODR ();
+        bratlogger.logVariable ("gyroTurn", gyroTurn);
+        configurator.onGyroTurn (gyroTurn);
     });
 
     configurator.registerMotorEvent ([&] (float l, float r) {
@@ -44,6 +66,8 @@ int main (int, char **)
 
     WorldClusterBuilder worldBuilder;
     long int nWorld = 0;
+    std::uint64_t scanNo = 0;
+    bool lidarLogFailed = false;
     worldBuilder.registerWorldReadyCallback ([&] (std::shared_ptr<b2World>
                                                       world) {
         bratlogger.log ("nWorld = %ld", nWorld);
@@ -59,13 +83,36 @@ int main (int, char **)
     lidar.registerCallbackFunction (
         [&] (C1LidarData (&data)[C1Lidar::nDistance]) {
             CoordinateContainer coords;
+            const double timeSeconds
+                = std::chrono::duration<double> (
+                      std::chrono::steady_clock::now () - runStart)
+                      .count ();
             for (const C1LidarData &d : data)
             {
                 if (d.valid)
                 { // Only process valid data
                     coords.push_back ({ d.x, d.y });
+                    if (!lidarLogFailed)
+                    {
+                        lidarLog << scanNo << '\t' << timeSeconds << '\t'
+                                 << d.x << '\t' << d.y << '\t'
+                                 << d.signal_strength << '\n';
+                    }
                 }
             }
+            if (!lidarLogFailed)
+            {
+                lidarLog.flush ();
+                if (!lidarLog)
+                {
+                    std::cerr << "Failed writing LiDAR run log "
+                              << lidarLogPath << std::endl;
+                    bratlogger.log ("Failed writing LiDAR run log: %s",
+                                    lidarLogPath.c_str ());
+                    lidarLogFailed = true;
+                }
+            }
+            ++scanNo;
             worldBuilder.doAsyncBuildWorld (coords, b2Transform_zero);
         });
 
@@ -125,6 +172,13 @@ int main (int, char **)
     zetabot.stop ();
 
     bratlogger.log ("END");
+    lidarLog.close ();
+    if (!lidarLog)
+    {
+        std::cerr << "Failed closing LiDAR run log " << lidarLogPath
+                  << std::endl;
+        return 1;
+    }
 
     return 0;
 }

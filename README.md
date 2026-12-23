@@ -68,6 +68,21 @@ Run (for now)
 ./reactive
 ```
 
+Each reactive run also records valid LiDAR points to a timestamped
+`*.lidar.tsv` file next to the regular run log in `/tmp/reactive`. The file
+contains the scan number, elapsed time in seconds, point `x` and `y`, and
+signal strength. With Python 3, NumPy, and Matplotlib installed, plot bearing and range over the
+run with:
+
+```
+python3 util/plot_lidar_run.py /tmp/reactive/<run>.lidar.tsv
+```
+
+Add `--output lidar-run.png` to save the plot instead of opening a window. The
+regular run log contains a `LiDAR run start` entry to correlate its timestamps
+with the scan log, as well as a timestamped `gyroTurn` variable for comparing
+LiDAR changes with the ICO tracker’s gyro input.
+
 ## Credits
  - Bernd Porr
  - Giulia Lafratta
