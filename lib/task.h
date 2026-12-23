@@ -6,12 +6,14 @@
 #include "targettracker.h"
 #include <box2d/b2_body.h>
 #include <box2d/b2_fixture.h>
+#include <box2d/b2_math.h>
 #include <box2d/b2_world.h>
 #include <box2d/b2_world_callbacks.h>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <unistd.h>
+#include <vector>
 
 /**
  * @brief Target tracker using the gyro to correct the target angle
@@ -37,7 +39,7 @@ class SimpleTargetTracker : public TargetTrackerInterface
     {
         if (targetAngle)
         {
-            targetAngle = targetAngle.value () - dphi;
+            targetAngle = keepAngleSymmetric(targetAngle.value () - dphi);
         }
     }
 
@@ -47,8 +49,8 @@ class SimpleTargetTracker : public TargetTrackerInterface
      * @param world The box2d World generated from the LIDAR scan.
      * @param robot The location of the robot in the world.
      */
-    void onLIDARworld (std::shared_ptr<b2World> world, Robot robot) override {
-    };
+    void onLIDARworld (const std::shared_ptr<b2World> world,
+                       const Robot &robot) override {};
 
     /**
      * @brief Override clone to invoke the copy constructor via std::make_shared
@@ -75,17 +77,11 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
 {
   public:
     /**
-     * @brief Distance from which obstacles are detected in the LIDAR input (=world).
-     * Default value defined in const.h in meter.
-     */
-    float nearbyObstacleDetectionRadius = NEARBY_OBSTACLE_DETECTION_RADIUS;
-
-    /**
-     * @brief Viewing angle at which obstacles are detected.
-     * Default value defined in const. h in rad.
-     */
-    float nearbyMaxObstacleDetectionAngle
-        = NEARBY_MAX_OBSTACLE_DETECTION_ANGLE;
+   * @brief Gets the name of the task in a human readable format
+   * 
+   * @return const std::string The name of the task.
+   */
+    virtual const std::string getTaskName () const = 0;
 
     /**
      * @brief Distance to target which warrants arrival triggers the arrival event.
@@ -127,6 +123,24 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
         };
 
         /**
+         * @brief Converts the message to a string.
+         * 
+         * @param reason The termination reason.
+         * @return std::string The reason as a string.
+         */
+        static const std::string toString (
+            const AbstractTask::TerminationMessage::TerminationReason reason);
+
+        /**
+         * @brief Turns the message into a colour for documentation purposes.
+         * 
+         * @param reason The termination reasin.
+         * @return std::string The colour in standard HTML notation.
+         */
+        static const std::string toColor (
+            const AbstractTask::TerminationMessage::TerminationReason reason);
+
+        /**
          * @brief The termination reason why this has happened here.
          */
         TerminationReason terminationReason = INVALID;
@@ -140,8 +154,8 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
          * @brief Constructor which fills both the reason and pointer to this class.
          */
         TerminationMessage (
-            TerminationReason _tr,
-            std::shared_ptr<AbstractTask> _taskWhichSentMessage)
+            const TerminationReason _tr,
+            const std::shared_ptr<AbstractTask> _taskWhichSentMessage)
             : terminationReason (_tr),
               taskWhichSentMessage (_taskWhichSentMessage)
         {
@@ -157,7 +171,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
          * 
          * @param _task The task which just terminated and emitted the message.
          */
-        TerminationMessage (std::shared_ptr<AbstractTask> _task)
+        TerminationMessage (const std::shared_ptr<AbstractTask> _task)
         {
             taskWhichSentMessage = _task;
         }
@@ -166,12 +180,15 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
     /**
      * @brief Termination event with the termination message.
      */
-    using TerminatedEvent = std::function<void (TerminationMessage)>;
+    using TerminatedEvent = std::function<void (const TerminationMessage)>;
 
     /**
      * @brief Register a callback of the termination event.
      */
-    void registerTerminated (TerminatedEvent te) { terminatedEvent = te; }
+    void registerTerminated (const TerminatedEvent te)
+    {
+        terminatedEvent = te;
+    }
 
     /**
      * @brief Current max angular velocity.
@@ -190,30 +207,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
      * servo speeds. The mapping form speed in m/s to contionous servo speeds (-1..+1)
      * is in REAL_SPEED_TO_CONT_SERVO_SPEED and defined in const.h
      */
-    void emitTwoWheeledEvent ()
-    {
-        if (!motorEvent)
-            return;
-        float r = 0;
-        float l = 0;
-        // max angular possible velocity at a given linear speed
-        const float maxAngularVel = getMaxAngularVelocity ();
-        if (fabs (linearSpeed) > 0)
-        {
-            // turning behaviour the robot from -1..+1
-            // -1 or +1 the robot rotates on its spot with max angular velocity
-            const float servoAngularVelocity = angularVelocity / maxAngularVel;
-            // speed in continous servo units from -1..+1
-            const float contServoSpeed
-                = linearSpeed * REAL_SPEED_TO_CONT_SERVO_SPEED;
-            l = contServoSpeed - contServoSpeed * servoAngularVelocity;
-            r = contServoSpeed + contServoSpeed * servoAngularVelocity;
-        }
-        bratlogger.log ("emitTwoWheeledEvent: l=%f, r=%f, linearSpeed=%f, "
-                        "angularVel=%f, maxAngVel=%f",
-                        l, r, linearSpeed, angularVelocity, maxAngularVel);
-        motorEvent (l, r);
-    }
+    void emitTwoWheeledEvent ();
 
   public:
     /**
@@ -254,7 +248,8 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
      * placed in the world and if simulated might have already been travelled.
      * For real world events the robot always sits at the centre of the world at 0,0.
      */
-    virtual void onLIDARworld (std::shared_ptr<b2World> world, Robot robot)
+    virtual void onLIDARworld (const std::shared_ptr<b2World> world,
+                               const Robot &robot)
         = 0;
 
     /**
@@ -306,6 +301,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
     {
         int nLeft = 0;
         int nRight = 0;
+        std::vector<b2Vec2> threatCoords;
         /**
          * @brief Returns if there are any threats either to the left or right.
          * 
@@ -341,7 +337,8 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
          * @param world The world we'd like to detect threats.
          * @param robot The robot in the world.
          **/
-        Threats detect (std::shared_ptr<b2World> world, Robot robot);
+        Threats detect (const std::shared_ptr<b2World> world,
+                        const Robot &robot);
 
       protected:
         // This is called by Box2D for every fixture found in the AABB
@@ -364,6 +361,11 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
     AbstractTask () = default;
 
     /**
+     * @brief Destroy the Abstract Task object
+     */
+    virtual ~AbstractTask () = default;
+
+    /**
      * @brief Constructor receiving data from previous task.
      * Creates a task based on a previous one receiving
      * all the previous internal values such as linear speed
@@ -371,7 +373,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
      * target is!
      * @param at The task which just has been terminated.
      */
-    AbstractTask (std::shared_ptr<AbstractTask> at)
+    AbstractTask (const std::shared_ptr<AbstractTask> at)
     {
         if (at)
         {
@@ -379,7 +381,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
             angularVelocity = at->angularVelocity;
             motorEvent = at->motorEvent;
             terminatedEvent = at->terminatedEvent;
-            targetTracker = at->targetTracker->clone();
+            targetTracker = at->targetTracker->clone ();
             targetDistance = at->targetDistance;
         }
     }
@@ -389,7 +391,7 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
      * @brief Returns the target angle as an optional as it might not know it (yet!).
      * @returns The angle of the target, if it exists.
      */
-    std::optional<float> getTargetAngle ()
+    std::optional<float> getTargetAngle () const
     {
         return targetTracker->getAngle ();
     };
@@ -398,13 +400,13 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
      * @brief Returns the target distance as an optional as it might not know it (yet!).
      * @returns The distance of the target, if it exists.
      */
-    std::optional<float> getTargetDistance () { return targetDistance; };
+    std::optional<float> getTargetDistance () const { return targetDistance; };
 
     /**
      * @brief Gets the treats left and right.
      * @returns The threats detected left and right.
      */
-    Threats getThreats () { return threats; }
+    Threats getThreats () const { return threats; }
 
     /**
      * @brief Replaces the default target tracker with a fancier one!
@@ -451,6 +453,11 @@ class AbstractTask : public std::enable_shared_from_this<AbstractTask>
 class Waiting4TargetTask : public AbstractTask
 {
   public:
+    virtual const std::string getTaskName () const override
+    {
+        return "Waiting4TargetTask";
+    }
+
     /**
      * @brief Default constructor with default values.
      */
@@ -459,7 +466,8 @@ class Waiting4TargetTask : public AbstractTask
     /**
      * @brief Constructor receiving info from previous task.
      */
-    Waiting4TargetTask (std::shared_ptr<AbstractTask> at) : AbstractTask (at)
+    Waiting4TargetTask (const std::shared_ptr<AbstractTask> at)
+        : AbstractTask (at)
     {
     }
 
@@ -476,8 +484,8 @@ class Waiting4TargetTask : public AbstractTask
      * @brief Event: New LIDAR scan. Nothing to do here.
      * The robot is not moivng so no need to detect obstacles.
      */
-    virtual void onLIDARworld (std::shared_ptr<b2World> world,
-                               Robot robot) override
+    virtual void onLIDARworld (const std::shared_ptr<b2World> world,
+                               const Robot &robot) override
     {
     }
 
@@ -523,21 +531,28 @@ class Waiting4TargetTask : public AbstractTask
 class EndTask : public AbstractTask
 {
   public:
+    virtual const std::string getTaskName () const override
+    {
+        return "EndTask";
+    }
+
     /**
      * @brief Default constructor with default values.
      */
     EndTask () : AbstractTask () {}
+
     /**
      * @brief Constructor receiving info from previous task.
      */
-    EndTask (std::shared_ptr<AbstractTask> at) : AbstractTask (at) {}
+    EndTask (const std::shared_ptr<AbstractTask> at) : AbstractTask (at) {}
+
     virtual void onStart () override
     {
         setLinearSpeed (0);
         bratlogger.log ("onStart: EndTask");
     }
-    virtual void onLIDARworld (std::shared_ptr<b2World> world,
-                               Robot robot) override
+    virtual void onLIDARworld (const std::shared_ptr<b2World> world,
+                               const Robot &robot) override
     {
     }
     virtual void onTargetDetected (const float r, const float phi,
@@ -553,6 +568,11 @@ class EndTask : public AbstractTask
 class TargetTask : public AbstractTask
 {
   public:
+    virtual const std::string getTaskName () const override
+    {
+        return "TargetTask";
+    }
+
     /**
      * @brief Default constructor with default values.
      */
@@ -561,7 +581,7 @@ class TargetTask : public AbstractTask
     /**
      * @brief Constructor receiving info from previous task.
      */
-    TargetTask (std::shared_ptr<AbstractTask> at) : AbstractTask (at) {}
+    TargetTask (const std::shared_ptr<AbstractTask> at) : AbstractTask (at) {}
 
     /** 
      * @brief Steering gain turning the target angle into a steering angle.
@@ -589,30 +609,10 @@ class TargetTask : public AbstractTask
                                    const int index = 0) override
     {
         targetTracker->onTargetDetected (phi);
+        distancePredictor.update (r);
         targetDistance = r;
         bratlogger.logVariable ("targetDistance", r);
         logTargetAngle ();
-        if (r < targetArrivedDistance)
-        {
-            nArrived--;
-            if (0 == nArrived)
-            {
-                bratlogger.log ("onTargetDetected in TargetTask: We have "
-                                "arrived. r=%f < %f",
-                                r, targetArrivedDistance);
-                if (terminatedEvent)
-                {
-                    TerminationMessage tm (TerminationMessage::TargetReached,
-                                           shared_from_this ());
-                    terminatedEvent (tm);
-                }
-                return;
-            }
-        }
-        else
-        {
-            nArrived = numArrivedBelowThres;
-        }
         targetAngle2MotorAngularVelocity ();
     }
 
@@ -642,12 +642,16 @@ class TargetTask : public AbstractTask
      * @param world The box2d World generated from the LIDAR scan.
      * @param robot The location of the robot in the world.
      */
-    void onLIDARworld (std::shared_ptr<b2World> world, Robot robot) override
+    void onLIDARworld (const std::shared_ptr<b2World> world,
+                       const Robot &robot) override
     {
         targetTracker->onLIDARworld (world, robot);
+
+        bratlogger.logVariable ("distancePred", distancePredictor.predict ());
+
         // Do we need to terminate the task?
-        CloseObjectDetector nearbyBody (nearbyObstacleDetectionRadius,
-                                        nearbyMaxObstacleDetectionAngle);
+        CloseObjectDetector nearbyBody (NEARBY_OBSTACLE_DETECTION_RADIUS,
+                                        NEARBY_MAX_OBSTACLE_DETECTION_ANGLE);
 
         threats = nearbyBody.detect (world, robot);
 
@@ -655,6 +659,26 @@ class TargetTask : public AbstractTask
         {
             if (terminatedEvent)
             {
+                auto d = distancePredictor.predict ();
+                if (d)
+                {
+                    if (d.value () < targetArrivedDistance)
+                    {
+
+                        bratlogger.log (
+                            "onTargetDetected in TargetTask: We have "
+                            "arrived. r=%f < %f",
+                            d.value (), targetArrivedDistance);
+                        if (terminatedEvent)
+                        {
+                            TerminationMessage tm (
+                                TerminationMessage::TargetReached,
+                                shared_from_this ());
+                            terminatedEvent (tm);
+                        }
+                        return;
+                    }
+                }
                 bratlogger.log (
                     "Task terminating because of obstacle: l=%d, r=%d",
                     threats.nLeft, threats.nRight);
@@ -683,15 +707,34 @@ class TargetTask : public AbstractTask
     }
 
     /**
-     * @brief Number of target detection evens of having arrived.
+     * Predictor for the distance of the target.
      */
-    int nArrived = 0;
+    class DistancePredictor
+    {
+      public:
+        using Clock = std::chrono::high_resolution_clock;
+        using TimePoint = std::chrono::time_point<Clock>;
 
-    /**
-     * @brief Number of targetdet events signalling arrival at the target.
-     * This is used to prevent spurios detecton in one of the camera frames.
-     */
-    const int numArrivedBelowThres = 2;
+        DistancePredictor (const double _alpha = 0.85,
+                           const double _beta = 0.05)
+            : alpha (_alpha), beta (_beta)
+        {
+        }
+
+        // Feed a new distance measurement.
+        void update (const float distance);
+
+        std::optional<float> predict () const;
+
+        const float alpha;
+        const float beta;
+
+        std::optional<float> position;
+        std::optional<float> velocity = 0;
+        TimePoint lastTime;
+    };
+
+    DistancePredictor distancePredictor;
 };
 
 /**
@@ -700,6 +743,11 @@ class TargetTask : public AbstractTask
 class AvoidTask : public AbstractTask
 {
   public:
+    virtual const std::string getTaskName () const override
+    {
+        return "AvoidTask";
+    }
+
     /**
      * @brief Number of LIDAR/World callbacks till we decide we are really out of the woods.
      */
@@ -707,6 +755,9 @@ class AvoidTask : public AbstractTask
 
     /**
      * @brief Direction of the avoidance behaviour: to the left or right.
+     * This also implies where the obstacles are. For avoiding to the left
+     * it avoids till there is nothing on the right (given distance and angle)
+     * and vice versa.
      */
     enum AvoidDirecton
     {
@@ -715,20 +766,53 @@ class AvoidTask : public AbstractTask
     };
 
     /**
+     * @brief Distance from which obstacles are detected in the LIDAR input (=world).
+     * Default value defined in const.h in meter.
+     */
+    const float obstacleDetectionRadius;
+
+    /**
+     * @brief Viewing angle at which obstacles are detected.
+     * Default value defined in const. h in rad.
+     */
+    const float maxObstacleDetectionAngle;
+
+    /**
      * @brief Avoid task constructor with the direction (left or right).
      * @param ad Sets the avoidance direction either to the left or right.
+     * @param _obstacleDetectionRadius The detection radius for obstacle detection.
+     * @param _obstacleDetectionAngle The max detection angle +/- in rad.
      * This forces the robot to either veer to the left or right.
      */
-    AvoidTask (AvoidDirecton ad) : AbstractTask (), avoidDirection (ad) {}
+    AvoidTask (const AvoidDirecton ad,
+               const float _obstacleDetectionRadius
+               = NEARBY_OBSTACLE_AVOIDANCE_RADIUS,
+               const float _maxObstacleDetectionAngle
+               = NEARBY_MAX_OBSTACLE_DETECTION_ANGLE)
+        : AbstractTask (),
+          obstacleDetectionRadius (_obstacleDetectionRadius),
+          maxObstacleDetectionAngle (_maxObstacleDetectionAngle),
+          avoidDirection (ad)
+    {
+    }
 
     /**
      * @brief Avoid task constructor absorbing all variables from its predecessor.
       * This takes the previous task and copis over all parameters.
       * @param a Sets the parameters of this task from the previous task.
-      * @param ad The direction the robit should be driving: left or right.
+      * @param _obstacleDetectionRadius The detection radius for obstacle detection.
+      * @param _maxObstacleDetectionAngle The max detection angle +/- in rad.
+      * @param ad The direction the robot should be avoiding the obstacle: left or right.
      */
-    AvoidTask (std::shared_ptr<AbstractTask> a, AvoidDirecton ad)
-        : AbstractTask (a), avoidDirection (ad)
+    AvoidTask (std::shared_ptr<AbstractTask> a, AvoidDirecton ad,
+               const float _obstacleDetectionRadius
+               = NEARBY_OBSTACLE_AVOIDANCE_RADIUS,
+               const float _maxObstacleDetectionAngle
+               = NEARBY_MAX_OBSTACLE_DETECTION_ANGLE)
+        : AbstractTask (a),
+          obstacleDetectionRadius (_obstacleDetectionRadius),
+          maxObstacleDetectionAngle (_maxObstacleDetectionAngle),
+          avoidDirection (ad)
     {
     }
 
@@ -751,8 +835,8 @@ class AvoidTask : public AbstractTask
      * @param world The box2d World generated from the LIDAR scan.
      * @param robot The location of the robot in the world.
      */
-    virtual void onLIDARworld (std::shared_ptr<b2World> world,
-                               Robot robot) override;
+    virtual void onLIDARworld (const std::shared_ptr<b2World> world,
+                               const Robot &robot) override;
 
     /**
      * @brief gyroEvent allowing to update the target angle.

@@ -1,4 +1,5 @@
 var searchData=
 [
-  ['height_0',['height',['../structTargetLocSettings.html#afb4a12701bdfa00e0fc81645a6cb0c9a',1,'TargetLocSettings']]]
+  ['maxobstacledetectionangle_0',['maxObstacleDetectionAngle',['../classAvoidTask.html#ad92917febd9df1f3cad48137909eb653',1,'AvoidTask']]],
+  ['minlidaravoidsamples_1',['minLidarAvoidSamples',['../classAvoidTask.html#a6f66be2b2e90d1d0ab4010678cabe08d',1,'AvoidTask']]]
 ];
