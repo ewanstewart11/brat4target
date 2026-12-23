@@ -7,12 +7,13 @@ ICO_tracker::ICO_tracker (const int _numNeurons, const float _learningRate)
 {
     for (int i = 0; i < numNeurons; i++)
     {
-        w.push_back (1);
+        w.push_back (0);
         x.push_back (0);
         accInputs.push_back (0);
     }
     // Gyro DC Offset is a constant input of 1
     x[1] += 1;
+    w[0] = -1;
 }
 
 void ICO_tracker::onTargetDetected (float phi)
