@@ -20,10 +20,7 @@ void ICO_tracker::onTargetDetected (float phi)
 {
     learningStep (phi);
     setTargetAngle (phi);
-    for (int i = 0; i < numNeurons; i++)
-    {
-        accInputs[i] = 0;
-    }
+    resetAccInputs ();
 }
 
 void ICO_tracker::onGyroTurn (float dphi)
@@ -47,11 +44,21 @@ void ICO_tracker::accumulateDPhi ()
 void ICO_tracker::learningStep (const float phi)
 {
     if (!targetAngle) return;
-    float error = phi - targetAngle.value();
+    const float error = keepAngleSymmetric (phi - targetAngle.value ());
     for (int i = 0; i < numNeurons; i++)
     {
         w[i] += learningRate * error * accInputs[i];
     }
+    printf ("dphi weight: %f, bias weight: %f\n", w[0], w[1]);
 }
 
-void ICO_tracker::setTargetAngle (const float phi) { targetAngle = phi; }
+void ICO_tracker::resetAccInputs ()
+{
+    for (int i = 0; i < numNeurons; i++)
+    {
+        accInputs[i] = 0;
+    }
+}
+
+void ICO_tracker::setTargetAngle (const float phi) { targetAngle = phi;
+printf( "target Angle: %f\n", phi); }

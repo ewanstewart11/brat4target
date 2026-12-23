@@ -5,6 +5,7 @@
 #include "lib/debug.h"
 #include "lib/targetloc.h"
 #include "lib/task.h"
+#include "lib/ico_tracker.h"
 #include "lib/worldbuilder.h"
 #include "zetabot.h"
 #include <LSM6DSOXSample.h>
@@ -107,7 +108,7 @@ int main (int, char **)
     // We are starting from the task which is waiting for a target.
     auto task = std::make_unique<Waiting4TargetTask> ();
     // You can also set here alternative trackers:
-    // task->setTargetTracker(std::make_unique<SimpleTargetTracker>());
+    task->setTargetTracker(std::make_unique<ICO_tracker>(2, 0.0001));
     configurator.setInitialTask (std::move(task));
 
     printf ("Up and running.\n");

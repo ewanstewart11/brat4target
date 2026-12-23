@@ -111,6 +111,7 @@ class BaseConfigurator
                 onTaskTerminated (tm);
             });
         currentTask->registerMotorEvent (motorEvent);
+        printf("Starting task: %s\n", currentTask->getTaskName ().c_str ());
         currentTask->onStart ();
     }
 

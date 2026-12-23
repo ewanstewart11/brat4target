@@ -26,4 +26,5 @@ class ICO_tracker : public TargetTrackerInterface
     void accumulateDPhi ();
     void learningStep (const float phi);
     void setTargetAngle (const float phi);
+    void resetAccInputs ();
 };
